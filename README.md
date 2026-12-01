@@ -1,8 +1,8 @@
 # Hottools
 
-**Fast reconstruction and one-hot encoding of personalized genomic sequences from a reference FASTA and VCF/BCF files.**
+**Fast reconstruction and one-hot encoding of genomic sequences from a reference FASTA and VCF/BCF files.**
 
-Hottools reconstructs personalized genomic sequences for selected samples and intervals, producing encoded arrays ready for downstream analysis and sequence models. It supports biallelic and multiallelic SNVs, multi-nucleotide substitutions, explicit insertions and deletions, and symbolic deletions with known endpoints. Three encoding modes are available: allele dosage, paired haplotype tracks, and a single consensus track per sample. Reconstruction and encoding proceed directly from the reference FASTA and indexed VCF/BCF, without generating intermediate FASTA files.
+Hottools reconstructs genomic sequences for selected samples and intervals, producing encoded arrays ready for downstream analysis and sequence models. It supports biallelic and multiallelic SNVs, multi-nucleotide substitutions, explicit insertions and deletions, and symbolic deletions with known endpoints. Three encoding modes are available: allele dosage, paired haplotype tracks, and a single consensus track per sample. Reconstruction and encoding proceed directly from the reference FASTA and indexed VCF/BCF, without generating intermediate FASTA files.
 
 Version **1.0.0** · Python **3.10+** · [MIT license](LICENSE)
 
