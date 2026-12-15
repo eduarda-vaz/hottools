@@ -194,7 +194,7 @@ The coordinate must lie inside the requested region. If a deletion removes the a
 
 ### Duplicates and overlaps
 
-Hottools resolves duplicate positions and overlapping edits separately for each sample and haplotype. By default (`--overlap-policy first`), it retains the first applicable conflicting ALT in file order and skips later conflicts. Use `--overlap-policy error` to stop the run instead.
+Hottools evaluates overlapping ALT calls separately for each sample and haplotype. Records at the same position can both contribute when their ALT calls occur on different haplotypes. When two ALT calls conflict on the same haplotype, Hottools retains the first applicable ALT in file order by default (`--overlap-policy first`). Setting `--overlap-policy error` stops the run on such a conflict.
 
 Reference call does not prevent a later ALT from being applied, and variants on different haplotypes can both be retained. Suppose two records at the same position have **REF=A**: the first has **ALT=C, GT=1|0**, and the second has **ALT=G, GT=0|1**. The first record applies C to haplotype 1, while its reference call on haplotype 2 leaves that track available for the second record’s G. The result is **C|G**, so both variants are retained. If the second record instead called G on haplotype 1, it would conflict with the earlier C and be skipped on that haplotype under the default. Records excluded by filters do not compete with retained records; warnings and metadata counters report skipped conflicts. 
 
