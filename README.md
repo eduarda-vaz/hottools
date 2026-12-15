@@ -1,8 +1,8 @@
 # Hottools
 
-**Fast reconstruction and one-hot encoding of personalized genomic sequences from a reference FASTA and VCF/BCF files.**
+**Fast reconstruction and one-hot encoding of genomic sequences from a reference FASTA and VCF/BCF files.**
 
-Hottools reconstructs personalized genomic sequences for selected samples and intervals, producing encoded arrays ready for downstream analysis and sequence models. It supports biallelic and multiallelic SNVs, multi-nucleotide substitutions, explicit insertions and deletions, and symbolic deletions with known endpoints. Three encoding modes are available: allele dosage, paired haplotype tracks, and a single consensus track per sample. Reconstruction and encoding proceed directly from the reference FASTA and indexed VCF/BCF, without generating intermediate FASTA files.
+Hottools reconstructs genomic sequences for selected samples and intervals, producing encoded arrays ready for downstream analysis and sequence models. It supports biallelic and multiallelic SNVs, multi-nucleotide substitutions, explicit insertions and deletions, and symbolic deletions with known endpoints. Three encoding modes are available: allele dosage, paired haplotype tracks, and a single consensus track per sample. Reconstruction and encoding proceed directly from the reference FASTA and indexed VCF/BCF, without generating intermediate FASTA files.
 
 Version **1.0.0** · Python **3.10+** · [MIT license](LICENSE)
 
@@ -79,7 +79,7 @@ Samtools and bcftools are useful for input preparation and validation but are no
 
 ### Selecting regions 
 
-Hottools requires a region selection; it does not reconstruct the whole VCF by default. Use `--region CHROM:START-END` for one interval with 1-based inclusive coordinates; `--center CHROM:POS --length L` for a window around a reference position; or `--region-file FILE` for multiple intervals processed separately in one run. These options cannot be used together.
+Hottools requires a region selection; it does not reconstruct the whole VCF by default. Use `--region CHROM:START-END` for one interval with 1-based inclusive coordinates; `--center CHROM:POS --length L` for a window around a reference position; or `--region-file FILE` for multiple intervals processed separately in one run. These options cannot be used together. The interval coordinates must refer to the same genome assembly as the FASTA and VCF/BCF.
 
 Region files ending in `.bed`, `.bed.gz` or `.bed.bgz` are automatically read as 0-based, half-open BED intervals. Other filenames default to 1-based inclusive coordinates. Use `--region-file-format bed` or `--region-file-format 1based` to specify the convention explicitly. 
 
@@ -97,11 +97,11 @@ Regions may have different lengths, but share the same sample selection, filters
 
 Channels always follow **A, C, G, T**. Let `S` be sample count and `L` output length.
 
-| Mode | Default shape | Interpretation |
-| --- | --- | --- |
-| `dosage` (default) | `S × L × 4` | Mean allele contribution; diploid A/G is `[0.5, 0, 0.5, 0]`. Phase is not needed. |
-| `haplotypes` | `S × 2 × L × 4` | One track per haplotype. Heterozygotes require phase unless an explicit unphased policy is selected. |
-| `consensus` | `S × L × 4` | One chosen allele per sample; heterozygotes follow `--het-policy`. |
+| Mode | Interpretation | Example: REF=A, ALT=G | Default shape |
+| --- | --- | --- | --- |
+| `dosage` (default) | Mean allele contribution. Phase is not needed. | `0/0` → `[1,0,0,0]`; `0/1` → `[0.5,0,0.5,0]`; `1/1` → `[0,0,1,0]`. | `S × L × 4` |
+| `haplotypes` | One track per haplotype. Unphased heterozygotes require an explicit policy. | `0\|1` → `[1,0,0,0]` on track 1 and `[0,0,1,0]` on track 2; `1\|0` reverses these assignments. | `S × 2 × L × 4` |
+| `consensus` | One selected allele per position and sample; heterozygotes follow `--het-policy`. | For `0/1`, `alternate` (default) → `[0,0,1,0]`; `reference` → `[1,0,0,0]`; `major` selects the more frequent allele among selected samples. | `S × L × 4` |
 
 ### Pseudo-haplotypes
 In `haplotypes` mode, a VCF may contain both phased and unphased genotypes. Phased calls retain their allele order. Unphased heterozygotes raise an error by default; `--unphased-policy missing` treats them as missing and applies `--missing-policy`, while `--unphased-policy random --random-seed 42` assigns their alleles reproducibly between the two tracks. 
@@ -109,9 +109,14 @@ In `haplotypes` mode, a VCF may contain both phased and unphased genotypes. Phas
 When random assignment is used, these mixed tracks contain known phase where available and arbitrary assignments elsewhere, so they should be described as pseudo-haplotypes, not fully phased biological sequences. Hottools does not infer phase or establish continuity between separate phase blocks.
 
 ### Consensus encoding policy
-Consensus produces one sequence per sample, rather than preserving both haplotypes. At heterozygous sites, `--het-policy alternate` (default) selects ALT when present, `--het-policy reference` selects REF, and `--het-policy major` selects the more frequent of the called alleles among the selected samples. This output does not preserve both haplotypes.
+
+Consensus encoding produces one sequence per sample by selecting a single allele at heterozygous sites. It provides binary channel values of 0 or 1, avoiding the fractional values used in dosage encoding, for downstream models or workflows that require discrete nucleotide inputs. This representation does not preserve both alleles of a heterozygous genotype.
+
+At heterozygous sites, `--het-policy alternate` (default) selects ALT when present, `--het-policy reference` selects REF, and `--het-policy major` selects the more frequent of the called alleles among the selected samples. This output does not preserve both haplotypes.
 
 Frequency ties choose the lower allele index. For a `1|2` genotype, both reference and alternate select the lower-indexed ALT because no REF allele is present.
+
+
 
 ### Unknown or missing bases 
 An all-zero vector `[0, 0, 0, 0]` represents unknown or masked sequence, not a fifth nucleotide. Missing alleles contribute zeros by default. Add `--missing-policy reference` when filling missing calls with the REF is appropriate for the analysis.
@@ -189,11 +194,11 @@ The coordinate must lie inside the requested region. If a deletion removes the a
 
 ### Duplicates and overlaps
 
-By default, `--duplicate-position-policy keep` preserves repeated coordinates and resolves their calls per sample and haplotype as described below. Use `--duplicate-position-policy drop` to exclude every record at a repeated chromosome-position coordinate. Repeated coordinates are detected before variant filters, including `--biallelic-only`, quality, allele-frequency, mask, and variant-class selection. A filtered record therefore still causes the other records at its coordinate to be dropped. Coordinate groups are processed in one pass. Metadata reports excluded coordinates in `variant_duplicate_positions_removed` and discarded records in `variant_duplicate_records_removed`. Two records at each of 18 coordinates produce counts of 18 and 36, respectively.
+By default, `--duplicate-position-policy keep` retains repeated coordinates and resolves calls separately for each sample and haplotype. Use `--duplicate-position-policy drop` to exclude every record at a repeated chromosome-position coordinate. Repeated coordinates are detected before variant filters, so a record excluded by quality, allele frequency, variant class, or `--biallelic-only` still causes the other records at its coordinate to be dropped. Metadata reports excluded coordinates in `variant_duplicate_positions_removed` and discarded records in `variant_duplicate_records_removed`. For example, two records at each of 18 repeated coordinates produce counts of 18 positions and 36 records removed.
 
-Hottools resolves duplicate positions and overlapping edits separately for each sample and haplotype. By default (`--overlap-policy first`), it retains the first applicable conflicting ALT in file order and skips later conflicts. Use `--overlap-policy error` to stop the run instead.
+Hottools evaluates overlapping ALT calls separately for each sample and haplotype. Records at the same position can both contribute when their ALT calls occur on different haplotypes. When two ALT calls conflict on the same haplotype, Hottools retains the first applicable ALT in file order by default (`--overlap-policy first`). Setting `--overlap-policy error` stops the run on such a conflict.
 
-Reference call does not prevent a later ALT from being applied, and variants on different haplotypes can both be retained. Suppose two records at the same position have **REF=A**: the first has **ALT=C, GT=1|0**, and the second has **ALT=G, GT=0|1**. The first record applies C to haplotype 1, while its reference call on haplotype 2 leaves that track available for the second record’s G. The result is **C|G**, so both variants are retained. If the second record instead called G on haplotype 1, it would conflict with the earlier C and be skipped on that haplotype under the default `--overlap-policy first`. Use `--overlap-policy error` to stop the run instead of resolving conflicts. Under `--duplicate-position-policy keep`, records excluded by filters do not compete with retained records; warnings and metadata counters report skipped conflicts.
+Reference call does not prevent a later ALT from being applied, and variants on different haplotypes can both be retained. Suppose two records at the same position have **REF=A**: the first has **ALT=C, GT=1|0**, and the second has **ALT=G, GT=0|1**. The first record applies C to haplotype 1, while its reference call on haplotype 2 leaves that track available for the second record’s G. The result is **C|G**, so both variants are retained. If the second record instead called G on haplotype 1, it would conflict with the earlier C and be skipped on that haplotype under the default. Records excluded by filters do not compete with retained records; warnings and metadata counters report skipped conflicts. 
 
 This ordering rule is consistent with the sample/haplotype behavior tested against bcftools consensus, but it does not determine which conflicting variant is biologically correct. 
 
