@@ -19,6 +19,7 @@ from .constants import (
     AF_SOURCES,
     ANCHOR_DELETION_POLICIES,
     DTYPES,
+    DUPLICATE_POSITION_POLICIES,
     FORMATS,
     HAPLOID_POLICIES,
     HET_POLICIES,
@@ -33,6 +34,7 @@ from .constants import (
     UNPHASED_POLICIES,
     AfSource,
     AnchorDeletionPolicy,
+    DuplicatePositionPolicy,
     HaploidPolicy,
     HetPolicy,
     MissingPolicy,
@@ -92,6 +94,10 @@ VALID_FORMATS = FORMATS
 #: peaks. With it, the reported estimate was 0.90-1.16x the measured
 #: peak across 50-2,504 samples and 1,000-3,000 variants.
 EXTRACTION_BYTES_PER_VARIANT = 512
+
+
+class ReferenceOnlyWarning(RuntimeWarning):
+    """Every encoded output track equals the reference for this region."""
 
 
 @dataclass(slots=True)
@@ -157,6 +163,8 @@ class RunConfig:
     reference_reader: ReferenceReader | None = field(
         default=None, repr=False, compare=False
     )
+
+    duplicate_position_policy: DuplicatePositionPolicy = "keep"
 
     @property
     def reverse_complement(self) -> bool:
@@ -236,6 +244,10 @@ class RunConfig:
             ("af_source", self.af_source, AF_SOURCES),
             ("overwrite", self.overwrite, OVERWRITE_POLICIES),
             ("overlap_policy", self.overlap_policy, OVERLAP_POLICIES),
+            (
+                "duplicate_position_policy", self.duplicate_position_policy,
+                DUPLICATE_POSITION_POLICIES,
+            ),
             (
                 "anchor_deletion_policy",
                 self.anchor_deletion_policy,
@@ -428,6 +440,7 @@ def run_hottools(config: RunConfig) -> dict:
                     end=min(contig_length, region.end + removed),
                     variant_classes=variant_classes,
                     threads=config.threads,
+                    duplicate_position_policy=config.duplicate_position_policy,
                 )
                 if (
                     region.start - removed <= 1
@@ -442,6 +455,7 @@ def run_hottools(config: RunConfig) -> dict:
                 max_lookback=max(64, 16 * chain_lookback),
                 variant_classes=variant_classes,
                 threads=config.threads,
+                duplicate_position_policy=config.duplicate_position_policy,
             )
             chain_lookback = region.start - chain_start
             if not chain_clean:
@@ -496,6 +510,7 @@ def run_hottools(config: RunConfig) -> dict:
         mixed_record_policy=config.mixed_record_policy,
         chain_lookback=chain_lookback,
         overlap_policy=config.overlap_policy,
+        duplicate_position_policy=config.duplicate_position_policy,
         haploid_policy=config.haploid_policy,
         ploidy_policy=config.ploidy_policy,
         pass_only=config.pass_only,
@@ -627,8 +642,25 @@ def run_hottools(config: RunConfig) -> dict:
             + signatures.group.nbytes
         )
     )
+    output_reference = ref_onehot[
+        region.start - work_start:region.start - work_start + region.length
+    ]
+    reference_check_bytes = 0
+    if n_masked:
+        # Compare with the original FASTA, independently of output masks.
+        output_reference = one_hot_reference(
+            reference_seq[
+                region.start - work_start:region.start - work_start + region.length
+            ],
+            dtype=dtype,
+        )[0]
+        reference_check_bytes = output_reference.nbytes
+    if config.output_layout == "channels_first":
+        output_reference = output_reference.T
+
     resident_reference_bytes = (
-        ref_onehot.nbytes
+        reference_check_bytes
+        + ref_onehot.nbytes
         + ref_indices.nbytes
         + len(reference_seq)
         + (0 if mask is None else mask.nbytes)
@@ -690,6 +722,7 @@ def run_hottools(config: RunConfig) -> dict:
         "masked_bases": n_masked,
         "variant_classes": sorted(variant_classes),
         "biallelic_only": config.biallelic_only,
+        "duplicate_position_policy": config.duplicate_position_policy,
         "mixed_record_policy": config.mixed_record_policy,
         "anchor_position": anchor_ref,
         "anchor_output_offset": anchor_offset,
@@ -774,6 +807,7 @@ def run_hottools(config: RunConfig) -> dict:
     if output_plan.metadata_path is not None:
         metadata["metadata_path"] = str(output_plan.metadata_path)
 
+    reference_only = True
     t0 = time.perf_counter()
     with make_writer(
         output_path=config.output_path,
@@ -831,6 +865,15 @@ def run_hottools(config: RunConfig) -> dict:
                         batch, (0, 1, 3, 2) if batch.ndim == 4 else (0, 2, 1)
                     )
 
+            if reference_only:
+                # Compare one track at a time to bound comparison memory.
+                # Missing-call zero vectors differ from a called reference
+                # base, so they cannot trigger a reference-only warning.
+                tracks = batch.reshape((-1, *batch.shape[-2:]))
+                reference_only = all(
+                    np.array_equal(track, output_reference) for track in tracks
+                )
+
             if config.reverse_complement:
                 batch = _apply_reverse_complement(
                     batch,
@@ -849,6 +892,16 @@ def run_hottools(config: RunConfig) -> dict:
         metadata["timings"] = timings
         # The sidecar is part of the same commit as the data, so it never
         # describes a run that did not finish.
+        metadata["output_matches_reference"] = reference_only
         writer.commit(metadata if config.metadata_json else None)
 
+    if reference_only:
+        warnings.warn(
+            "The encoded output matches the reference sequence for all "
+            "selected samples. Check that the input file, region, and sample "
+            "selection contain nonreference genotypes, and that filtering "
+            "has retained the intended variants.",
+            ReferenceOnlyWarning,
+            stacklevel=2,
+        )
     return metadata

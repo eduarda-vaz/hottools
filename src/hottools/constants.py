@@ -133,6 +133,9 @@ AF_SOURCES: tuple[str, ...] = ("auto", "info", "samples")
 OverwritePolicy = Literal["error", "replace"]
 OVERWRITE_POLICIES: tuple[str, ...] = ("error", "replace")
 
+DuplicatePositionPolicy = Literal["keep", "drop"]
+DUPLICATE_POSITION_POLICIES: tuple[str, ...] = ("keep", "drop")
+
 #: Records claiming the same reference bases on one haplotype: ``first``
 #: applies the first in POS order and sets the rest aside, as bcftools
 #: consensus does; ``error`` refuses the run before anything is written.

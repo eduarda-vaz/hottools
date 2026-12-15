@@ -6,6 +6,7 @@ import warnings
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,7 @@ from .constants import (
     CODE_ALLELE1,
     CODE_ALLELE2,
     DIPLOID_GENOTYPE_WIDTH,
+    DUPLICATE_POSITION_POLICIES,
     GENOTYPE_UNKNOWN,
     HAPLOID_GENOTYPE_WIDTH,
     HAPLOID_POLICIES,
@@ -40,6 +42,7 @@ from .constants import (
     UNPHASED_POLICIES,
     VALID_BASES,
     AfSource,
+    DuplicatePositionPolicy,
     HaploidPolicy,
     MissingPolicy,
     Mode,
@@ -66,6 +69,10 @@ from .edits import (
 #: unaffected by the first two.
 Policy = RecordPolicy
 AFSource = AfSource
+
+
+class VariantInputError(ValueError):
+    """Variant input cannot support a reliable indexed region query."""
 
 
 class EmptyRegionWarning(RuntimeWarning):
@@ -122,6 +129,7 @@ class VariantStats:
     unphased_heterozygotes: int = 0
     randomly_assigned_genotypes: int = 0
     kept: int = 0
+    duplicate_records_removed: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return {field: getattr(self, field) for field in self.__dataclass_fields__}
@@ -252,6 +260,87 @@ def _check_region_contig(vcf: VCF, chrom: str) -> None:
     raise ValueError(
         f"Contig {chrom!r} is not present in the VCF. Available: {shown}.{hint}"
     )
+
+
+def _open_indexed_vcf(vcf_path, **kwargs):
+    """Reject ordinary gzip and require HTSlib to load the actual index."""
+    vcf = None
+    try:
+        # Remote inputs remain handled by HTSlib. Inspect local compression
+        # by content, including gzip files with an unrelated/stale index.
+        if "://" not in str(vcf_path):
+            with open(vcf_path, "rb") as handle:
+                header = handle.read(12)
+                if header[:2] == b"\x1f\x8b":
+                    extra = b""
+                    if len(header) == 12 and header[3] & 4:
+                        extra = handle.read(int.from_bytes(header[10:12], "little"))
+                    offset = 0
+                    bgzf = False
+                    while offset + 4 <= len(extra):
+                        size = int.from_bytes(extra[offset + 2:offset + 4], "little")
+                        if extra[offset:offset + 2] == b"BC" and size == 2:
+                            bgzf = offset + 6 <= len(extra)
+                            break
+                        offset += 4 + size
+                    if not bgzf:
+                        raise VariantInputError(
+                            f"Cannot read indexed variant input {str(vcf_path)!r}: "
+                            "ordinary gzip compression does not support region "
+                            "queries. Recompress with bgzip and create a new "
+                            "tabix/CSI index, or use an indexed BCF."
+                        )
+        vcf = VCF(str(vcf_path), **kwargs)
+        index_path = str(vcf_path) + ".csi"
+        if "://" not in str(vcf_path) and not Path(index_path).is_file():
+            index_path = str(vcf_path) + ".tbi"
+        try:
+            vcf.set_index(index_path)
+        except OSError:
+            if "://" not in str(vcf_path):
+                raise
+            vcf.set_index(str(vcf_path) + ".tbi")
+        return vcf
+    except Exception as exc:
+        if vcf is not None:
+            vcf.close()
+        if isinstance(exc, VariantInputError):
+            raise
+        raise VariantInputError(
+            f"Cannot open indexed variant input {str(vcf_path)!r}. "
+            "Check that the file is readable and that a valid tabix/CSI "
+            f"index exists for this file. Reader error: {exc}"
+        ) from exc
+
+
+def _query_variants(vcf, region, vcf_path):
+    """Keep region-read failures distinct from a successful empty query."""
+    try:
+        yield from vcf(region)
+        # cyvcf2 can treat an HTSlib region-read error as end-of-query.
+        # A final sequential read on the same stream surfaces a retained
+        # BGZF/read error instead of accepting an empty or partial result.
+        next(vcf, None)
+    except Exception as exc:
+        raise VariantInputError(
+            f"Failed to read variant input {str(vcf_path)!r} "
+            f"in region {region!r}. Reader error: {exc}"
+        ) from exc
+
+
+def _unique_position_records(records, stats=None):
+    """Drop complete coordinate groups before inspecting any record filters."""
+    for _, group in groupby(records, key=lambda record: (record.CHROM, record.POS)):
+        first = next(group)
+        extra = sum(1 for _ in group)  # noqa: B031 - next() consumed only the first item
+        if extra:
+            if stats is not None:
+                stats.records_seen += extra + 1
+                stats.duplicate_records += extra
+                stats.duplicate_positions_removed += 1
+                stats.duplicate_records_removed += extra + 1
+            continue
+        yield first
 
 
 def _record_allele_frequency(var) -> float | None:
@@ -801,6 +890,7 @@ def scan_structural_span(
     end: int,
     variant_classes: frozenset[str],
     threads: int | None = None,
+    duplicate_position_policy: DuplicatePositionPolicy = "keep",
 ) -> tuple[int, int]:
     """
     Deletion load and widest claimed interval in this reference range.
@@ -817,16 +907,23 @@ def scan_structural_span(
     doing the real work, because a deletion pulls downstream bases into
     a fixed-length output and those bases have to be read first.
     """
+    check_choice(
+        "duplicate_position_policy", duplicate_position_policy,
+        DUPLICATE_POSITION_POLICIES,
+    )
     if variant_classes == frozenset({"snv"}):
         return 0, 0
     kwargs = {"gts012": False, "strict_gt": True, "lazy": True}
     if threads is not None:
         kwargs["threads"] = int(threads)
-    vcf = VCF(str(vcf_path), **kwargs)
+    vcf = _open_indexed_vcf(vcf_path, **kwargs)
     removed = 0
     widest = 0
     try:
-        for var in vcf(f"{chrom}:{start}-{end}"):
+        records = _query_variants(vcf, f"{chrom}:{start}-{end}", vcf_path)
+        if duplicate_position_policy == "drop":
+            records = _unique_position_records(records)
+        for var in records:
             ref = var.REF
             alts = list(var.ALT)
             if not alts or len(alts) > MAX_ALT_ALLELES:
@@ -869,6 +966,7 @@ def find_chain_start(
     max_lookback: int,
     variant_classes: frozenset[str],
     threads: int | None = None,
+    duplicate_position_policy: DuplicatePositionPolicy = "keep",
 ) -> tuple[int, bool]:
     """
     Find where the overlap chain feeding this window can safely begin.
@@ -886,6 +984,10 @@ def find_chain_start(
     overlapping records near the window start is not guaranteed to match
     what reading the whole file would give.
     """
+    check_choice(
+        "duplicate_position_policy", duplicate_position_policy,
+        DUPLICATE_POSITION_POLICIES,
+    )
     if variant_classes == frozenset({"snv"}) or max_lookback <= 0:
         return start, True
     low = max(1, start - max_lookback)
@@ -894,10 +996,13 @@ def find_chain_start(
     kwargs = {"gts012": False, "strict_gt": True, "lazy": True}
     if threads is not None:
         kwargs["threads"] = int(threads)
-    vcf = VCF(str(vcf_path), **kwargs)
+    vcf = _open_indexed_vcf(vcf_path, **kwargs)
     spans: list[tuple[int, int]] = []
     try:
-        for var in vcf(f"{chrom}:{low}-{start}"):
+        records = _query_variants(vcf, f"{chrom}:{low}-{start}", vcf_path)
+        if duplicate_position_policy == "drop":
+            records = _unique_position_records(records)
+        for var in records:
             ref = var.REF
             alts = list(var.ALT)
             if not alts or len(alts) > MAX_ALT_ALLELES:
@@ -959,6 +1064,7 @@ def extract_variants(
     biallelic_only: bool = False,
     mixed_record_policy: str = "exclude",
     chain_lookback: int = 0,
+    duplicate_position_policy: DuplicatePositionPolicy = "keep",
     overlap_policy: OverlapPolicy = "first",
     pass_only: bool = False,
     min_qual: float | None = None,
@@ -972,6 +1078,7 @@ def extract_variants(
     Direct indexed regional VCF/BCF extraction via cyvcf2.
 
     Filtering order is intentionally cheap-to-expensive:
+      0. optional removal of all repeated coordinates, before filters
       1. FILTER / QUAL / INFO-AF site filters
       2. REF/ALT shape and alphabet
       3. mask checks and per-haplotype position conflict resolution
@@ -982,6 +1089,10 @@ def extract_variants(
     ``strict`` escalates the empty-region and partial-multiallelic
     warnings to errors.
     """
+    check_choice(
+        "duplicate_position_policy", duplicate_position_policy,
+        DUPLICATE_POSITION_POLICIES,
+    )
     validate_random_assignment(mode, unphased_policy, random_seed)
     _validate_policies(
         mode,
@@ -1022,7 +1133,7 @@ def extract_variants(
     if threads is not None:
         kwargs["threads"] = int(threads)
 
-    vcf = VCF(str(vcf_path), **kwargs)
+    vcf = _open_indexed_vcf(vcf_path, **kwargs)
     # cyvcf2 returns genotype columns in VCF-header order; sample_names is
     # the order the caller asked for. Diagnostics must use the former.
     vcf_sample_names = list(vcf.samples)
@@ -1058,7 +1169,10 @@ def extract_variants(
 
     try:
         _check_region_contig(vcf, chrom)
-        for var in vcf(region):
+        records = _query_variants(vcf, region, vcf_path)
+        if duplicate_position_policy == "drop":
+            records = _unique_position_records(records, stats)
+        for var in records:
             stats.records_seen += 1
             pos = int(var.POS)
 

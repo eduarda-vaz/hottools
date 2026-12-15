@@ -194,6 +194,8 @@ The coordinate must lie inside the requested region. If a deletion removes the a
 
 ### Duplicates and overlaps
 
+By default, `--duplicate-position-policy keep` retains repeated coordinates and resolves calls separately for each sample and haplotype. Use `--duplicate-position-policy drop` to exclude every record at a repeated chromosome-position coordinate. Repeated coordinates are detected before variant filters, so a record excluded by quality, allele frequency, variant class, or `--biallelic-only` still causes the other records at its coordinate to be dropped. Metadata reports excluded coordinates in `variant_duplicate_positions_removed` and discarded records in `variant_duplicate_records_removed`. For example, two records at each of 18 repeated coordinates produce counts of 18 positions and 36 records removed.
+
 Hottools evaluates overlapping ALT calls separately for each sample and haplotype. Records at the same position can both contribute when their ALT calls occur on different haplotypes. When two ALT calls conflict on the same haplotype, Hottools retains the first applicable ALT in file order by default (`--overlap-policy first`). Setting `--overlap-policy error` stops the run on such a conflict.
 
 Reference call does not prevent a later ALT from being applied, and variants on different haplotypes can both be retained. Suppose two records at the same position have **REF=A**: the first has **ALT=C, GT=1|0**, and the second has **ALT=G, GT=0|1**. The first record applies C to haplotype 1, while its reference call on haplotype 2 leaves that track available for the second record’s G. The result is **C|G**, so both variants are retained. If the second record instead called G on haplotype 1, it would conflict with the earlier C and be skipped on that haplotype under the default. Records excluded by filters do not compete with retained records; warnings and metadata counters report skipped conflicts. 
@@ -227,6 +229,10 @@ Hottools checks each candidate variant’s REF against the FASTA. It stops by de
 **No usable variants** 
 
 If no variants remain after selection and filtering, Hottools writes reference-derived sequences without applying any sample-specific variants, with any masks still applied, and issues a warning. Use `--strict` to make this an error instead.
+
+Indexed input must be readable and have a loadable tabix/CSI index. Local ordinary gzip input is rejected with a `VariantInputError`; compressed VCF files must use BGZF compression. Index-loading and reported region-reading failures raise input errors before output is written. A successful query with no usable variants retains the empty-region behavior above.
+
+After encoding, `ReferenceOnlyWarning` reports when every selected sample's output exactly matches the encoded reference FASTA for the requested region. This includes runs that retain variant records but encode only reference alleles. Batches are compared in memory, without reopening output files, and `output_matches_reference` records the result in metadata. Comparison stops after the first difference. Missing-call zero vectors at called reference bases are differences and do not trigger this warning; missing calls remain counted separately in `variant_missing_genotypes`. Masks are compared against the original reference. Dry runs do not perform or report this output check.
 
 ## Filtering, masking and orientation
 
@@ -423,6 +429,7 @@ Choose exactly one of `--region`, `--center`, or `--region-file`, and use at mos
 | `--variant-classes` | `snv` (default); comma-separated `snv,mnv,del,ins,symbolic-del`; `indel`; `all` | Requested supported classes; SNVs always included. |
 | `--biallelic-only` | Off by default | Reject records with more than one ALT. |
 | `--mixed-record-policy` | `exclude` (default), `apply-selected` | Whole-record exclusion or explicit allele projection. |
+| `--duplicate-position-policy` | `keep` (default), `drop` | Keep repeated coordinates or discard all their records before variant filters. |
 | `--overlap-policy` | `first` (default), `error` | Resolve or reject conflicting records. |
 | `--anchor` | `start` (default), `center`, position, `CHROM:POS` | Reference base pinned to its original output offset; explicit positions must lie in the region and contigs must match. |
 | `--anchor-deletion-policy` | `right` (default), `error` | Behavior when a deletion removes the anchor. |
