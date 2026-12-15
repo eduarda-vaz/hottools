@@ -39,6 +39,7 @@ OPTION_GROUPS = {
     "selection": {
         "variant_classes",
         "biallelic_only",
+        "duplicate_position_policy",
         "mixed_record_policy",
         "pass_only",
         "min_qual",

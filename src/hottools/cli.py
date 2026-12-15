@@ -258,6 +258,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     classes.add_argument(
+        "--duplicate-position-policy",
+        choices=("keep", "drop"),
+        default="keep",
+        help=(
+            "Repeated chromosome-position coordinates: 'keep' resolves records "
+            "per haplotype (default); 'drop' excludes every record at repeated "
+            "coordinates before any variant filters."
+        ),
+    )
+    classes.add_argument(
         "--overlap-policy",
         choices=("first", "error"),
         default="first",
@@ -472,6 +482,7 @@ def run(args) -> list[dict]:
             mixed_record_policy=args.mixed_record_policy,
             anchor=args.anchor,
             overlap_policy=args.overlap_policy,
+            duplicate_position_policy=args.duplicate_position_policy,
             anchor_deletion_policy=args.anchor_deletion_policy,
             het_policy=args.het_policy,
             pass_only=args.pass_only,

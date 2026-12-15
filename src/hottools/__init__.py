@@ -7,7 +7,7 @@ from .encoding import (
     encode_haplotypes,
 )
 from .memory import MemoryBudgetWarning, MemoryPlan, choose_batch_size
-from .pipeline import RunConfig, run_hottools
+from .pipeline import ReferenceOnlyWarning, RunConfig, run_hottools
 from .reference import ReferenceReader, one_hot_reference, read_reference_interval
 from .regions import (
     Region,
@@ -22,6 +22,7 @@ from .variants import (
     MultiallelicWarning,
     StructuralEditWarning,
     VariantData,
+    VariantInputError,
     VariantStats,
     extract_variants,
 )
@@ -35,12 +36,14 @@ __all__ = [
     "MemoryBudgetWarning",
     "MemoryPlan",
     "MultiallelicWarning",
+    "ReferenceOnlyWarning",
     "ReferenceReader",
     "Region",
     "RunConfig",
     "SampleNameCollisionWarning",
     "StructuralEditWarning",
     "VariantData",
+    "VariantInputError",
     "VariantStats",
     "choose_batch_size",
     "encode_consensus_batch",
